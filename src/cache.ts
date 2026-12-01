@@ -55,6 +55,8 @@ export interface TerminalLike {
   runCommand(input: { title: string; command: string; open?: boolean; metadata?: Record<string, string> }): Promise<{
     run: TerminalCommandRun;
     completed: Promise<TerminalCommandRun>;
+    /** Dismiss the completed run, removing it from Terminal history (pi-web >= 1.202611.7). */
+    dismiss?: () => Promise<void>;
   }>;
 }
 
@@ -107,7 +109,13 @@ export async function runWorkspaceCommand(
     open: false,
     metadata: { "pi.plugin": PLUGIN_ID, op: input.op },
   });
-  return await withTimeout(handle.completed, input.timeoutMs ?? MERGE_CLOSE_TIMEOUT_MS);
+  const run = await withTimeout(handle.completed, input.timeoutMs ?? MERGE_CLOSE_TIMEOUT_MS);
+  // Clean up terminal history for successful commands (pi-web >= 1.202611.7).
+  // Older peers omit dismiss(); it is optional and callers ignore failures.
+  if (run.exitCode === 0) {
+    handle.dismiss?.().catch(() => undefined);
+  }
+  return run;
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

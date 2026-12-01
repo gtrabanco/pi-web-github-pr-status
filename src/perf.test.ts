@@ -75,7 +75,7 @@ function fakeContext(initialFiles: Record<string, string>, id: string) {
         if (calls.failRun) throw new Error("spawn boom");
         // The watcher daemon never completes: completed must never be awaited
         // by the plugin (it would park a promise for the watcher's lifetime).
-        return { run: { id: "run-1" } as never, completed: NEVER };
+        return { run: { id: "run-1" } as never, completed: NEVER, dismiss: () => Promise.resolve() };
       },
     },
     host: { requestRender: () => { calls.requestRender += 1; } },
