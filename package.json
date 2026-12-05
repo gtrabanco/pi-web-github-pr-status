@@ -1,7 +1,7 @@
 {
   "name": "@gtrabanco/pi-web-github-pr-status",
   "version": "0.1.9",
-  "nextRelease": "patch",
+  "nextRelease": "minor",
   "description": "PI WEB plugin that surfaces GitHub pull request status (PR number, link, CI ball, worktree state) and one-click guarded merge/close without leaving the workspace.",
   "license": "MIT",
   "author": "gtrabanco",
@@ -41,14 +41,16 @@
       {
         "id": "github-pr-status",
         "browserRoot": "dist",
-        "module": "dist/index.js"
+        "module": "dist/index.js",
+        "serverModule": "dist/server.js",
+        "machineSpecific": true
       }
     ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build": "bun build src/index.ts --outfile dist/index.js --target browser && bun build src/statusWorker.ts --outfile dist/statusWorker.js --target browser",
+    "build": "bun build src/index.ts --outfile dist/index.js --target browser && bun build src/server/index.ts --outfile dist/server.js --target node",
     "check": "bun run typecheck && bun run test && bun run build && bun run scripts/validate-package.ts",
     "release:status": "bun run scripts/release.ts --status",
     "release:patch": "bun run scripts/release.ts --set-next patch",

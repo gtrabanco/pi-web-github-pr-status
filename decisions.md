@@ -1,6 +1,7 @@
-# Dismiss API Integration — Justification
+# Path-Protection Records
 
 path-protection-records@1
+justification | src/shared/execProbe.test.ts | P1 | 2026-12-02 | execute-phase | New test file for the shared exec probe core (Phase 1 of server-plugin migration): verifies parsePrJson, buildStatus git/gh fact collection, error classification, and the guards-contract shape using a fake ExecLike. No existing test is modified.
 justification | src/perf.test.ts | P1 | 2026-12-01 | execute-phase | Add dismiss to fake terminal context so the test mock matches the real API (pi-web >= 1.202611.7) and the production code's handle.dismiss?.() call does not throw.
 
 ## Decision

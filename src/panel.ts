@@ -4,15 +4,14 @@ import type {
   WorkspacePanelContext,
   WorkspacePanelContribution,
 } from "@jmfederico/pi-web/plugin-api";
-import { runWorkspaceCommand, statusCache, StatusCache, CYCLE_WAIT_TIMEOUT_MS } from "./cache.ts";
-import { buildCheckoutTargetCommand, buildCloseCommand, buildDeleteLocalBranchCommand, buildMergeCommand, evaluateClose, evaluateMerge, explainCiState } from "./guards.ts";
+import { statusCache, StatusCache } from "./cache.ts";
+import { evaluateClose, evaluateMerge, explainCiState } from "./guards.ts";
 import { DEFAULT_SETTINGS, MERGE_METHODS, serializeSettings, type Settings } from "./settings.ts";
 import { PLUGIN_ID, SETTINGS_PATH } from "./types.ts";
 import type { PrStatus } from "./types.ts";
 
 export const PANEL_LOCAL_ID = "workspace.pr";
 const ACTIVITY_ELEMENT_TAG = "pi-web-github-pr-activity";
-const MERGE_CLOSE_TIMEOUT_MS = 60_000;
 /** Activity-element timer cadence: keeps files fresh and the watcher alive. */
 const TICK_INTERVAL_MS = 5_000;
 
@@ -20,7 +19,7 @@ interface PrWorkspaceUiState {
   context: WorkspacePanelContext;
   confirm: { kind: "merge" | "close"; reasons: string[] } | null;
   busy: null | "probe" | "merge" | "close" | "settings" | "post-merge";
-  outcome: { ok: boolean; message: string; terminalId?: string } | null;
+  outcome: { ok: boolean; message: string } | null;
   settingsOpen: boolean;
   draft: Settings | null;
   /** Post-merge state: set after a successful merge to offer follow-up actions. */
@@ -61,7 +60,6 @@ export class PrUiController {
   connect(context: WorkspacePanelContext): void {
     const state = this.stateFor(context);
     this.cache.ensureLoaded(context);
-    void this.syncWatcher(context);
     this.requestRender(state);
   }
 
@@ -74,23 +72,11 @@ export class PrUiController {
   tick(context: WorkspacePanelContext): void {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     this.cache.ensureLoaded(context);
-    void this.syncWatcher(context);
   }
 
-  /** Ensure the watcher terminal exists and matches the current cadence. */
-  private async syncWatcher(context: WorkspacePanelContext): Promise<void> {
-    try {
-      await this.cache.ensureWatcher(context, this.cache.settingsOf(context));
-    } catch {
-      // Spawn failures are counted inside the cache and surface via backoff.
-    }
-  }
 
   invalidate(context: WorkspacePanelContext): void {
     const state = this.stateFor(context);
-    // Reading the scratch files is free; an immediate watcher cycle costs one
-    // trigger-file write — never a terminal, which pi-web keeps forever.
-    this.cache.requestCycle(context);
     void statusCache
       .refreshFiles(context)
       .then(() => this.requestRender(state))
@@ -104,8 +90,7 @@ export class PrUiController {
     state.outcome = null;
     this.requestRender(state);
     try {
-      const completed = await this.cache.requestCycleAndWait(context, CYCLE_WAIT_TIMEOUT_MS);
-      if (!completed) state.outcome = { ok: false, message: "Watcher did not complete a refresh cycle in time. Press Refresh to retry." };
+      await this.cache.forceRefresh(context);
     } catch (error) {
       state.outcome = { ok: false, message: errorMessage(error) };
     } finally {
@@ -170,27 +155,27 @@ export class PrUiController {
     state.postMerge = null;
     this.requestRender(state);
     try {
-      const run = await runGuardedCommand(context, {
-        title: `Merge PR #${String(pr.number)}`,
-        command: buildMergeCommand(pr.number, settings),
-        op: "merge",
-      });
-      if (run.exitCode === 0) {
+      const peer = context.peer;
+      if (peer === undefined || peer.request === undefined) throw new Error("Server plugin not available");
+      const result = await peer.request("merge", {
+        prNumber: pr.number,
+        method: settings.merge.method,
+        deleteBranch: settings.merge.deleteBranch,
+      }) as unknown as { ok: boolean; exitCode: number | null; stderr: string };
+      if (result.ok) {
         state.outcome = { ok: true, message: `PR #${String(pr.number)} merged (${settings.merge.method}).` };
-        // Offer post-merge actions when configured
         const targetBranch = pr.baseRefName;
         const mergedBranch = pr.headRefName ?? status?.branch;
         if (settings.merge.checkoutTarget && targetBranch !== undefined && mergedBranch !== undefined) {
           state.postMerge = { targetBranch, mergedBranch };
         }
       } else {
-        state.outcome = { ok: false, message: `Merge failed (exit ${String(run.exitCode ?? "?")}). Check the terminal output.`, terminalId: run.terminalId };
+        state.outcome = { ok: false, message: `Merge failed: ${result.stderr || "unknown error"}` };
       }
     } catch (error) {
       state.outcome = { ok: false, message: errorMessage(error) };
     } finally {
       state.busy = null;
-      this.cache.requestCycle(context);
       void this.cache.refreshFiles(context).catch(() => undefined);
       this.requestRender(state);
     }
@@ -205,22 +190,19 @@ export class PrUiController {
     state.outcome = null;
     this.requestRender(state);
     try {
-      const run = await runGuardedCommand(context, {
-        title: `Checkout ${pm.targetBranch}`,
-        command: buildCheckoutTargetCommand(pm.targetBranch),
-        op: "post-merge",
-      });
-      if (run.exitCode === 0) {
+      const peer = context.peer;
+      if (peer === undefined || peer.request === undefined) throw new Error("Server plugin not available");
+      const result = await peer.request("postMergeCheckout", { branch: pm.targetBranch }) as unknown as { ok: boolean; stderr: string };
+      if (result.ok) {
         state.outcome = { ok: true, message: `Switched to ${pm.targetBranch} and pulled latest.` };
         state.postMerge = null;
       } else {
-        state.outcome = { ok: false, message: `Checkout failed (exit ${String(run.exitCode ?? "?")}).`, terminalId: run.terminalId };
+        state.outcome = { ok: false, message: `Checkout failed: ${result.stderr || "unknown error"}` };
       }
     } catch (error) {
       state.outcome = { ok: false, message: errorMessage(error) };
     } finally {
       state.busy = null;
-      this.cache.requestCycle(context);
       void this.cache.refreshFiles(context).catch(() => undefined);
       this.requestRender(state);
     }
@@ -235,22 +217,19 @@ export class PrUiController {
     state.outcome = null;
     this.requestRender(state);
     try {
-      const run = await runGuardedCommand(context, {
-        title: `Delete branch ${pm.mergedBranch}`,
-        command: buildDeleteLocalBranchCommand(pm.mergedBranch),
-        op: "post-merge",
-      });
-      if (run.exitCode === 0) {
+      const peer = context.peer;
+      if (peer === undefined || peer.request === undefined) throw new Error("Server plugin not available");
+      const result = await peer.request("postMergeDeleteBranch", { branch: pm.mergedBranch }) as unknown as { ok: boolean; stderr: string };
+      if (result.ok) {
         state.outcome = { ok: true, message: `Branch ${pm.mergedBranch} deleted.` };
         state.postMerge = null;
       } else {
-        state.outcome = { ok: false, message: `Delete failed (exit ${String(run.exitCode ?? "?")}).`, terminalId: run.terminalId };
+        state.outcome = { ok: false, message: `Delete failed: ${result.stderr || "unknown error"}` };
       }
     } catch (error) {
       state.outcome = { ok: false, message: errorMessage(error) };
     } finally {
       state.busy = null;
-      this.cache.requestCycle(context);
       void this.cache.refreshFiles(context).catch(() => undefined);
       this.requestRender(state);
     }
@@ -272,21 +251,18 @@ export class PrUiController {
     state.outcome = null;
     this.requestRender(state);
     try {
-      const run = await runGuardedCommand(context, {
-        title: `Close PR #${String(pr.number)}`,
-        command: buildCloseCommand(pr.number),
-        op: "close",
-      });
-      if (run.exitCode === 0) {
+      const peer = context.peer;
+      if (peer === undefined || peer.request === undefined) throw new Error("Server plugin not available");
+      const result = await peer.request("close", { prNumber: pr.number }) as unknown as { ok: boolean; stderr: string };
+      if (result.ok) {
         state.outcome = { ok: true, message: `PR #${String(pr.number)} closed.` };
       } else {
-        state.outcome = { ok: false, message: `Close failed (exit ${String(run.exitCode ?? "?")}). Check the terminal output.`, terminalId: run.terminalId };
+        state.outcome = { ok: false, message: `Close failed: ${result.stderr || "unknown error"}` };
       }
     } catch (error) {
       state.outcome = { ok: false, message: errorMessage(error) };
     } finally {
       state.busy = null;
-      this.cache.requestCycle(context);
       void this.cache.refreshFiles(context).catch(() => undefined);
       this.requestRender(state);
     }
@@ -337,12 +313,6 @@ export class PrUiController {
   }
 }
 
-async function runGuardedCommand(
-  context: WorkspacePanelContext,
-  input: { title: string; command: string; op: string },
-): Promise<{ exitCode?: number; terminalId: string }> {
-  return await runWorkspaceCommand(context, { ...input, timeoutMs: MERGE_CLOSE_TIMEOUT_MS });
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -621,9 +591,6 @@ function renderOutcome(html: HtmlTemplateTag, state: PrWorkspaceUiState) {
   return html`
     <div class=${state.outcome.ok ? "ghpr-success" : "ghpr-error"} role="status">
       ${state.outcome.message}
-      ${state.outcome.terminalId === undefined
-        ? null
-        : html`<button type="button" @click=${() => { state.context.terminal.open({ terminalId: state.outcome?.terminalId }); }}>Open terminal</button>`}
     </div>
   `;
 }

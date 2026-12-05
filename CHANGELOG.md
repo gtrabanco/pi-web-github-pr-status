@@ -1,5 +1,17 @@
 # Changelog
 
+
+## 0.2.0 — 2026-12-02 (Minor — transport rewrite: server plugin v5)
+
+- Replaced the terminal-based probe (long-lived watcher terminal + scratch files) with a **paired server plugin (apiVersion 5)** that executes `git`/`gh` through the host-owned `execFile` capability. Result: **zero terminal sessions created** by the plugin.
+- Server-side peer operations: `status` (cached, TTL by refreshSeconds), `refresh` (force probe), `merge` (gh pr merge argv), `close` (gh pr close argv), `postMergeCheckout`, `postMergeDeleteBranch`.
+- Server-side in-memory cache per workspace: deduplicates concurrent probes, serves cached values within the TTL window, adaptive refresh supported via browser input.
+- Browser cache simplified: peer.request instead of scratch-file reads, no Web Worker needed (server returns already-parsed PrStatus).
+- Settings remain browser-side (`.pi-web/github-pr.json`) via `WorkspaceFiles` — no server involvement.
+- Removed: `watch.sh`, scratch dir `.pi-web/github-pr/`, `statusWorker.js`, `workerClient.js`, all terminal helper code, terminal history dismissal (`dismiss`).
+- Merge/close/post-merge outcomes now render inline in the panel (no "Open terminal" button).
+- **Requires session-daemon restart** to activate the paired server entry (browser-only plugins no longer suffice).
+
 All notable changes to this project are documented here. The project follows [strict semantic versioning](./RELEASE-POLICY.md); the kind of the next release is registered in `package.json` (`nextRelease`) before `bun run release` is executed.
 
 - Fixed page freezes caused by terminal churn: automatic probes spawned one workspace terminal each, and pi-web keeps every terminal forever ([jmfederico/pi-web#225]). The plugin now runs **one long-lived watcher terminal per workspace** that writes status files on a loop; every other refresh path (manual, invalidation, post-merge) only touches files.

@@ -11,14 +11,13 @@ PI WEB plugin that brings Claude Code–style pull request awareness to your wor
   - refuses to merge when local commits were not pushed (or the branch has no upstream);
   - asks for explicit confirmation before merging with CI running (orange) or failing (red) — never when CI is green or absent.
 
-Works on local and federated remote machines: all commands run through the workspace's own terminal helpers with the machine's `git` and `gh` CLI.
+Works on local and federated remote machines: all commands run through the paired server plugin's host-owned `execFile` capability — **no terminal sessions are created**.
 
 ## Requirements
 
-- PI WEB (browser plugin API v2 — no session-daemon restart needed, browser-only plugin).
+- PI WEB with session-daemon support (server plugin API v5 — **requires a session-daemon restart** after install or update).
 - `git` on the workspace machine (already required by PI WEB's Git panel).
 - [`gh` CLI](https://cli.github.com) **installed and authenticated** (`gh auth login`) for PR/CI data, merge and close. Without it the plugin degrades gracefully: you still get worktree dirty/push state, and the panel explains what is missing.
-- A POSIX shell (`sh`) on the workspace machine (Linux/macOS; WSL works, native Windows shells are not supported yet).
 
 ## Install
 
@@ -55,7 +54,7 @@ Reload the PI WEB tab after editing (hard reload if the module is cached). Check
 
 ### Merge guardrails
 
-Pressing **Merge** (default `gh pr merge <n> --merge`, non-interactive) is refused when:
+Pressing **Merge** executes `gh pr merge` via the server plugin (argv-based, no terminal, no shell) and is refused when:
 
 - one-click merge is disabled in settings;
 - there is no open PR, it is a draft, or GitHub reports merge conflicts;
@@ -64,7 +63,7 @@ Pressing **Merge** (default `gh pr merge <n> --merge`, non-interactive) is refus
 
 Pressing **Merge** asks for confirmation when CI is running or failing (only if a CI exists and *Require CI confirmation* is on), when the local branch is behind its upstream, or when GitHub reports a `BLOCKED`/`UNSTABLE` merge state. Green CI or no CI merges immediately.
 
-Closing a PR always asks for confirmation. Both actions run in a visible workspace terminal (`gh pr merge` / `gh pr close`), and the panel surfaces the outcome with a link to the terminal output.
+Closing a PR always asks for confirmation. Both actions execute through the server plugin and the panel surfaces the outcome inline (no terminal output link needed).
 
 ## Configuration
 
