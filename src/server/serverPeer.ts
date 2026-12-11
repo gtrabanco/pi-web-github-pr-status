@@ -6,10 +6,18 @@
  * an in-memory cache per workspace to avoid redundant probes.
  */
 
+import { watch, type FSWatcher } from "node:fs";
+import { join } from "node:path";
 import type { ServerPluginExecFileRequest, ServerPluginPeerRequestContextV5 } from "@jmfederico/pi-web/server-plugin-api";
 import { buildStatus, type ExecLike } from "../shared/execProbe.ts";
 import { EMPTY_CI } from "../checks.ts";
 import type { PrStatus } from "../types.ts";
+
+/** Tunables for the .git watcher (tests pass 0 to skip settle debouncing). */
+export interface WatcherOptions {
+  /** Debounce applied between a .git change and cache invalidation. */
+  watchSettleMs?: number;
+}
 
 /** Dependencies injected for testability. */
 export interface PeerDeps {
@@ -27,8 +35,15 @@ interface CacheEntry {
 }
 
 /** Create the peer request handler with injected dependencies. */
-export function createPeerHandler(deps: PeerDeps) {
+export function createPeerHandler(deps: PeerDeps, options: WatcherOptions = {}) {
   const cache = new Map<string, CacheEntry>();
+  const watchSettleMs = typeof options.watchSettleMs === "number" && options.watchSettleMs >= 0 ? options.watchSettleMs : 300;
+  interface WatchedWorkspace {
+    watcher: FSWatcher;
+    workspacePath: string;
+  }
+  const watchers = new Map<string, WatchedWorkspace>();
+  const pendingInvalidations = new Map<string, ReturnType<typeof setTimeout>>();
 
   const exec: ExecLike = async (file, args, cwd, signal) => {
     const result = await deps.execFile({ file, args, cwd, signal });
@@ -60,6 +75,58 @@ export function createPeerHandler(deps: PeerDeps) {
     return `${scope.project.id}:${scope.workspace.id}`;
   }
 
+  /**
+   * Attach a .git directory watcher for a workspace (once per workspace).
+   * Any file change inside .git (HEAD, index, refs) resets the workspace's
+   * cachedAt so the next status request re-probes immediately instead of
+   * serving a stale TTL value — this is what makes shell-side git activity
+   * (commit, pull, checkout) visible to the browser panel without waiting.
+   */
+  function ensureWatcher(key: string, workspacePath: string): void {
+    if (watchers.has(key) || workspacePath === "") return;
+    let watcher: FSWatcher;
+    try {
+      watcher = watch(join(workspacePath, ".git"), { persistent: false }, () => invalidate(key));
+    } catch {
+      return; // No .git (or unreadable): nothing to watch; polling remains the fallback.
+    }
+    watchers.set(key, { watcher, workspacePath });
+    watcher.on("error", () => {
+      watcher.close();
+      watchers.delete(key);
+    });
+  }
+
+  function invalidate(key: string): void {
+    if (pendingInvalidations.has(key)) return;
+    pendingInvalidations.set(key, setTimeout(() => {
+      pendingInvalidations.delete(key);
+      const entry = cache.get(key);
+      if (entry === undefined) return;
+      entry.cachedAt = 0;
+      // Probe proactively so the resolved status is already fresh when the
+      // browser panel's next tick arrives; deduplicated through inFlight.
+      const watched = watchers.get(key);
+      if (watched === undefined || entry.inFlight !== undefined) return;
+      const signal = new AbortController().signal;
+      const probePromise: Promise<PrStatus> = probeWorkspace(watched.workspacePath, signal);
+      void probePromise
+        .then((status) => {
+          // cachedAt was reset to 0 by the invalidation, so unconditionally adopt
+          // the fresh probe unless a forced refresh landed in between (cachedAt moved).
+          if (entry.cachedAt === 0) {
+            entry.status = status;
+            entry.cachedAt = Date.now();
+            entry.inFlight = undefined;
+          }
+        })
+        .catch(() => {
+          if (entry.inFlight === probePromise) entry.inFlight = undefined;
+        });
+      entry.inFlight = probePromise;
+    }, watchSettleMs));
+  }
+
   async function handleStatus(context: ServerPluginPeerRequestContextV5, force: boolean): Promise<PrStatus> {
     const key = workspaceKey(context.scope);
     const input = context.input as { refreshSeconds?: number };
@@ -85,6 +152,7 @@ export function createPeerHandler(deps: PeerDeps) {
     }
 
     const workspacePath = context.scope.kind === "workspace" ? context.scope.workspace.path : "";
+    ensureWatcher(key, workspacePath);
     entry.inFlight = probeWorkspace(workspacePath, context.signal).finally(() => {
       entry.inFlight = undefined;
     });
@@ -164,6 +232,16 @@ export function createPeerHandler(deps: PeerDeps) {
         default:
           throw new Error(`Unsupported operation: ${context.operation}`);
       }
+    },
+    /** Current cached status for a workspace key (test observation only). */
+    peekStatus: (key: string): PrStatus | undefined => cache.get(key)?.status,
+    /** Close every .git watcher and pending invalidation timer. */
+    dispose: (): void => {
+      for (const timer of pendingInvalidations.values()) clearTimeout(timer);
+      pendingInvalidations.clear();
+      for (const watched of watchers.values()) watched.watcher.close();
+      watchers.clear();
+      cache.clear();
     },
   };
 }

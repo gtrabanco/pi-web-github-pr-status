@@ -3,6 +3,7 @@
 path-protection-records@1
 justification | src/shared/execProbe.test.ts | P1 | 2026-12-02 | execute-phase | New test file for the shared exec probe core (Phase 1 of server-plugin migration): verifies parsePrJson, buildStatus git/gh fact collection, error classification, and the guards-contract shape using a fake ExecLike. No existing test is modified.
 justification | src/perf.test.ts | P1 | 2026-12-01 | execute-phase | Add dismiss to fake terminal context so the test mock matches the real API (pi-web >= 1.202611.7) and the production code's handle.dismiss?.() call does not throw.
+justification | src/server/serverPeer.test.ts | P1 | 2026-12-11 | execute-phase | Extend serverPeer tests (red-first) for the .git watcher cache invalidation: a filesystem change inside .git must invalidate the per-workspace cache entry so the next status request re-probes instead of serving the stale TTL value, plus a resilience test proving watcher setup failure cannot break the request path. No existing test is modified or weakened.
 
 ## Decision
 Add `dismiss: () => Promise.resolve()` to the fake terminal context in `src/perf.test.ts` to match the real `WorkspaceTerminalCommandRunHandle.dismiss?()` API introduced in pi-web `1.202611.7`.

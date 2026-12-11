@@ -87,7 +87,7 @@ Settings are stored **per workspace** in `.pi-web/github-pr.json` and can be edi
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `showCI` | `true` | Show the CI ball in labels and the CI section in the panel. |
-| `refreshSeconds` | `90` | Automatic probe interval while the browser tab is visible (only for the selected workspace). `0` = manual refresh only. Max `3600`. Automatic probes never run more often than every 30 s regardless of this value — see [Performance & reliability](#performance--reliability). |
+| `refreshSeconds` | `90` | Automatic probe interval while the browser tab is visible (only for the selected workspace). `0` = manual refresh only. Max `3600`. Automatic probes never run more often than every 30 s regardless of this value — see [Performance & reliability](#performance--reliability). Git changes made inside the workspace (`git commit`, `pull`, `checkout`, …) are detected **instantly** by a `.git` watcher in the server plugin, regardless of this interval.
 | `adaptiveRefresh` | `true` | Poll faster while CI needs watching: at most every 30 s while CI is running, every 60 s while CI is failing. |
 | `merge.enabled` | `true` | Master switch for one-click merge from the panel. |
 | `merge.method` | `"merge"` | `merge`, `squash` or `rebase` (passed to `gh pr merge`). |
@@ -101,7 +101,7 @@ Missing or invalid values fall back to defaults with a warning in the panel. Tip
 
 The plugin is **browser-only**. To get machine facts it writes a small POSIX `watch.sh` into `.pi-web/github-pr/` and runs it **once** through the workspace terminal helper as a long-lived watcher loop; the watcher collects the same per-fact files (`branch.txt`, `staged.txt`, `pr.json`, …) every cycle and the browser reads them back through the files API. PR/CI data comes from `gh pr view --json …` (each `gh` call bounded by `timeout 20`) using the machine's existing gh auth; worktree facts come from `git`. Nothing leaves the machine except GitHub API calls made by `gh` itself.
 
-Refresh happens when you open the workspace panel, on the configured interval (driven by the watcher, visible tab only), on palette refresh (a `trigger` file poke), and after merge/close actions. Labels for non-selected workspaces show the last data read from disk. Parsing (including large CI rollups) and result serialization run in a Web Worker off the page's main thread, with an inline fallback.
+Refresh happens when you open the workspace panel, on the configured interval (visible tab only), on palette refresh, and after merge/close actions. Server side, a node `fs.watch` watcher on each workspace's `.git` directory invalidates the status cache the moment git state changes — including changes made from a shell outside PI WEB — and re-probes in the background so the browser's next tick shows fresh data. A bare `git push` produces no local `.git` change and is not locally detectable.
 
 ## Performance & reliability
 

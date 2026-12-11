@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- **Instant shell-side git detection**: the server plugin now attaches a node `fs.watch` watcher to each workspace's `.git` directory (HEAD, index, refs — the files modified by commit, stage, pull, checkout, merge). A change immediately invalidates the workspace's cached status and re-probes in the background, so the browser panel shows fresh data on its next tick instead of waiting for the TTL to expire. Watcher errors (no `.git`, rename races) silently fall back to TTL polling. A pure `git push` still emits no local `.git` change — nothing local can detect it; the commit part of the push is now instant.
 
 ## 0.2.0 — 2026-12-02 (Minor — transport rewrite: server plugin v5)
 

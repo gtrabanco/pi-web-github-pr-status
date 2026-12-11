@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createPeerHandler, type PeerDeps } from "./serverPeer.ts";
 import type { ServerPluginPeerRequestContextV5 } from "@jmfederico/pi-web/server-plugin-api";
 import type { PrStatus } from "../types.ts";
+
+// --- Watcher test workspace: a fake repo with a .git directory ---
+
+const tmpRepo = mkdtempSync(join(tmpdir(), "gitwatch-"));
+mkdirSync(join(tmpRepo, ".git"));
+writeFileSync(join(tmpRepo, ".git", "HEAD"), "ref: refs/heads/feature\n");
 
 // --- Fakes ---
 
@@ -11,12 +20,15 @@ interface FakeExecCall {
   cwd: string;
 }
 
+let mutableResults: Record<string, { exitCode: number | null; stdout: string; stderr: string }> = {};
+
 function makeExecHandler(results: Record<string, { exitCode: number | null; stdout: string; stderr: string }>) {
   const calls: FakeExecCall[] = [];
+  mutableResults = results;
   const execFile = async (req: { file: string; args?: readonly string[]; cwd?: string; signal: AbortSignal }) => {
     calls.push({ file: req.file, args: req.args ?? [], cwd: req.cwd ?? "" });
     const key = [req.file, ...(req.args ?? [])].join(" ");
-    const result = results[key];
+    const result = mutableResults[key];
     if (result !== undefined) return result;
     return { exitCode: 0, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false };
   };
@@ -194,5 +206,67 @@ describe("serverPeer", () => {
     expect((r2 as PrStatus).git).toBe(true);
     // Only one probe cycle should have run.
     expect(gitCallCount).toBe(1);
+  });
+});
+
+// --- .git watcher cache invalidation ---
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  throw new Error("waitForCondition timed out");
+}
+
+describe("serverPeer .git watcher", () => {
+  test("a change inside .git invalidates the cache so the next status re-probes", async () => {
+    const { execFile, calls } = makeExecHandler(gitOkResults());
+    const handler = createPeerHandler({ execFile }, { watchSettleMs: 0 });
+    const ctx = makeContext("status", { refreshSeconds: 3600 }, tmpRepo);
+    await handler.request(ctx);
+    const before = calls.filter((c) => c.file === "git").length;
+    // Simulate a shell commit/pull touching .git.
+    writeFileSync(join(tmpRepo, ".git", "index"), "changed\n");
+    await waitForCondition(() => calls.filter((c) => c.file === "git").length > before);
+  });
+
+  test("status after invalidation reflects the fresh branch, not the stale cache", async () => {
+    const { execFile, calls } = makeExecHandler(gitOkResults());
+    const handler = createPeerHandler({ execFile }, { watchSettleMs: 0 });
+    const ctx = makeContext("status", { refreshSeconds: 3600 }, tmpRepo);
+    await handler.request(ctx);
+    // Shell branch switch: HEAD and probe output change.
+    mutableResults["git rev-parse --abbrev-ref HEAD"] = { exitCode: 0, stdout: "other\n", stderr: "" };
+    writeFileSync(join(tmpRepo, ".git", "HEAD"), "ref: refs/heads/other\n");
+    await waitForCondition(() => handler.peekStatus("proj1:ws1")?.branch === "other");
+    const fresh = (await handler.request(ctx)) as PrStatus;
+    expect(fresh.branch).toBe("other");
+    expect(calls.filter((c) => c.file === "git").length).toBeGreaterThan(0);
+  });
+
+  test("non-.git workspace file changes do not invalidate the cache", async () => {
+    const { execFile, calls } = makeExecHandler(gitOkResults());
+    const handler = createPeerHandler({ execFile }, { watchSettleMs: 0 });
+    const ctx = makeContext("status", { refreshSeconds: 3600 }, tmpRepo);
+    await handler.request(ctx);
+    const before = calls.filter((c) => c.file === "git").length;
+    writeFileSync(join(tmpRepo, "src.txt"), "not a git change\n");
+    await sleep(80);
+    await handler.request(ctx); // long TTL, must remain a cache hit
+    expect(calls.filter((c) => c.file === "git").length).toBe(before);
+  });
+
+  test("watcher setup failure does not break the status request path", async () => {
+    const { execFile } = makeExecHandler(gitOkResults());
+    const handler = createPeerHandler({ execFile }, { watchSettleMs: 0 });
+    const result = (await handler.request(makeContext("status", { refreshSeconds: 60 }, "/does/not/exist"))) as PrStatus;
+    expect(result.git).toBe(true);
+    handler.dispose();
   });
 });
