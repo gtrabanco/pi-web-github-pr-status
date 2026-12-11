@@ -1,7 +1,7 @@
 {
   "name": "@gtrabanco/pi-web-github-pr-status",
   "version": "0.2.0",
-  "nextRelease": "minor",
+  "nextRelease": "patch",
   "description": "PI WEB plugin that surfaces GitHub pull request status (PR number, link, CI ball, worktree state) and one-click guarded merge/close without leaving the workspace.",
   "license": "MIT",
   "author": "gtrabanco",
