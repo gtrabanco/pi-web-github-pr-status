@@ -1,4 +1,5 @@
 import type { CiCheck, CiCheckState, CiState, CiSummary } from "./types.ts";
+import { definedEntries } from "./shared/execProbe.ts";
 
 /** CI summary used when there is nothing to report (no CI, broken data, …). */
 export const EMPTY_CI: CiSummary = Object.freeze({ state: "none", total: 0, passed: 0, running: 0, failed: 0, checks: [] });
@@ -26,7 +27,7 @@ function parseCheckRun(entry: Record<string, unknown>): CiCheck | undefined {
   } else {
     state = "running";
   }
-  return { name, state, url: optionalString(entry.detailsUrl), workflow: optionalString(entry.workflowName) };
+  return definedEntries({ name, state, url: optionalString(entry.detailsUrl), workflow: optionalString(entry.workflowName) });
 }
 
 function parseStatusContext(entry: Record<string, unknown>): CiCheck | undefined {
@@ -42,7 +43,7 @@ function parseStatusContext(entry: Record<string, unknown>): CiCheck | undefined
   } else {
     return undefined;
   }
-  return { name, state: checkState, url: optionalString(entry.targetUrl) };
+  return definedEntries({ name, state: checkState, url: optionalString(entry.targetUrl) });
 }
 
 /**

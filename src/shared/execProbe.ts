@@ -9,6 +9,22 @@
 import { summarizeChecks, EMPTY_CI } from "../checks.ts";
 import type { CiSummary, GhStatus, PrInfo, PrStatus } from "../types.ts";
 
+/**
+ * pi-web's paired-backend route enforces a strict JSON boundary
+ * (cloneBoundedJson): a property holding `undefined` makes the host reject the
+ * whole result with "must contain only JSON values". Every object returned to
+ * the peer must therefore define a key only when its value exists. Optional
+ * properties are omitted instead of set to undefined; required ones must be
+ * present in `source`.
+ */
+export function definedEntries<T extends object>(source: T): T {
+  const output = {} as T;
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) (output as Record<string, unknown>)[key] = value;
+  }
+  return output;
+}
+
 /** Result shape returned by execFile (matches ServerPluginExecFileResult). */
 export interface ExecResult {
   exitCode: number | null;
@@ -68,12 +84,14 @@ export function parsePrJson(raw: string): PrInfo | undefined {
     title: typeof record.title === "string" ? record.title : "",
     state,
     isDraft: record.isDraft === true || record.isDraft === "true",
-    author: typeof author === "object" && author !== null ? optionalString((author as Record<string, unknown>).login) : undefined,
-    headRefName: optionalString(record.headRefName),
-    baseRefName: optionalString(record.baseRefName),
-    mergeable: optionalString(record.mergeable),
-    mergeStateStatus: optionalString(record.mergeStateStatus),
-    reviewDecision: optionalString(record.reviewDecision),
+    ...definedEntries({
+      author: typeof author === "object" && author !== null ? optionalString((author as Record<string, unknown>).login) : undefined,
+      headRefName: optionalString(record.headRefName),
+      baseRefName: optionalString(record.baseRefName),
+      mergeable: optionalString(record.mergeable),
+      mergeStateStatus: optionalString(record.mergeStateStatus),
+      reviewDecision: optionalString(record.reviewDecision),
+    }),
   };
 }
 
@@ -167,7 +185,7 @@ export async function buildStatus(
   }
 
   const dirty = staged + unstaged + untracked;
-  return {
+  return definedEntries({
     git: true,
     cold: false,
     probeAt,
@@ -182,11 +200,10 @@ export async function buildStatus(
     hasUpstream: upstream !== undefined,
     pr,
     ci,
-    gh,
-    ghMessage,
+    ...definedEntries({ gh, ghMessage }),
     isDirty: dirty > 0,
     unpushed: upstream === undefined || ahead > 0,
-  };
+  });
 }
 
 function countLines(stdout: string): number {
